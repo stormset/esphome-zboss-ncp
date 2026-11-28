@@ -704,6 +704,7 @@ extern "C" void zboss_signal_handler(zb_uint8_t param)
         if (success) {
             zb_ncp::publish_identity_from_zboss(/*formed=*/true);
             ESP_LOGI(TAG, "Device reboot complete");
+            offline_rules_network_up();
             //zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_NETWORK_FORMATION);
         } else {
             ESP_LOGE(TAG, "Failed to initialize Zigbee stack (status: %d)", status);

@@ -160,7 +160,9 @@ esp_err_t transport::write_int(const void *buffer, size_t size)
     }
 #endif
 
-    return delivered ? ESP_OK : ESP_ERR_INVALID_SIZE;
+    // No host yet/anymore: frames are only offered, so nobody taking one is
+    // not an error (it was logged as "Process event fail" for every frame).
+    return (delivered || active == IFACE_NONE) ? ESP_OK : ESP_ERR_INVALID_SIZE;
 }
 
 void transport::rx_pump(const uint8_t* data, int readed) {

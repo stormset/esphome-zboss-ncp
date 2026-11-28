@@ -60,7 +60,7 @@ class ZbossNcpComponent : public PollingComponent {
   static void task_(void *arg);
 
   bool use_wifi_{false};
-  bool coex_reapplied_{false};
+  bool was_up_{false};
   std::vector<zboss_ncp_rule_t> offline_rules_;
   std::vector<AllowedNet> allowed_;
 

@@ -149,10 +149,11 @@ void ZbossNcpComponent::setup() {
 void ZbossNcpComponent::loop() {
   const bool up = network::is_connected();
   s_network_up.store(up, std::memory_order_relaxed);
-  if (up && this->use_wifi_ && !this->coex_reapplied_) {
+  // On every (re)connect: WiFi may have been stopped and started again
+  // (wifi.disable / wifi.enable), so coexistence is applied once more.
+  if (up && !this->was_up_ && this->use_wifi_)
     ncp_host_reapply_coex();
-    this->coex_reapplied_ = true;
-  }
+  this->was_up_ = up;
 }
 
 void ZbossNcpComponent::update() {

@@ -393,7 +393,134 @@ void track_on_off(uint64_t ieee, uint8_t endpoint, uint8_t cmd, const uint8_t* p
     if (k && find_attribute(p, len, hdr, cmd, ON_OFF_ATTR, v)) k->on = v ? 1 : 0;
 }
 
+// A frame names its sender by short address only. A sleepy device that joined
+// through a router can be missing from the address table after a reboot
+// without host; its parent answers a NWK_addr_req for it.
+constexpr zb_uint8_t RESOLVE_ALARM_PARAM = 0xFE;
+constexpr zb_uint16_t BROADCAST_RX_ON_WHEN_IDLE = 0xFFFD;
+constexpr TickType_t RESOLVE_MIN_GAP = pdMS_TO_TICKS(5000);
+constexpr TickType_t REPLAY_WINDOW = pdMS_TO_TICKS(3000);
+constexpr size_t PENDING_SLOTS = 4;
+constexpr size_t PENDING_LEN = 48;
+
+struct pending_t {
+    bool used;
+    TickType_t when;
+    zb_apsde_data_indication_t ind;
+    uint8_t len;
+    uint8_t data[PENDING_LEN];
+};
+
+pending_t s_pending[PENDING_SLOTS];
+size_t s_pending_next = 0;
+bool s_resolve_started = false;
+TickType_t s_last_resolve = 0;
+uint8_t s_resolve_rounds = 0;
+
+bool is_rule_source(uint64_t ieee) {
+    const size_t n = s_rule_count.load(std::memory_order_acquire);
+    for (size_t i = 0; i < n; i++)
+        if (s_rules[i].source_ieee == ieee) return true;
+    return false;
+}
+
+bool short_known(uint64_t ieee) {
+    zb_ieee_addr_t a;
+    memcpy(a, &ieee, sizeof(a));
+    return zb_address_short_by_ieee(a) != ZB_UNKNOWN_SHORT_ADDR;
+}
+
+void remember_unknown(const zb_apsde_data_indication_t* ind, const uint8_t* p, size_t len) {
+    if (len > PENDING_LEN) return;
+    pending_t& s = s_pending[s_pending_next];
+    s_pending_next = (s_pending_next + 1) % PENDING_SLOTS;
+    s.used = true;
+    s.when = xTaskGetTickCount();
+    s.ind = *ind;
+    s.len = uint8_t(len);
+    memcpy(s.data, p, len);
+}
+
+void replay(zb_uint16_t short_addr) {
+    const TickType_t now = xTaskGetTickCount();
+    for (size_t k = 0; k < PENDING_SLOTS; k++) {
+        pending_t& s = s_pending[(s_pending_next + k) % PENDING_SLOTS];  // oldest first
+        if (!s.used || s.ind.src_addr != short_addr) continue;
+        s.used = false;
+        if (now - s.when > REPLAY_WINDOW) continue;
+        pending_t copy = s;
+        offline_rules_on_indication(&copy.ind, copy.data, copy.len);
+    }
+}
+
+void resolve_cb(zb_uint8_t buf) {
+    const auto* resp = static_cast<const zb_zdo_nwk_addr_resp_head_t*>(zb_buf_begin(buf));
+    if (zb_buf_len(buf) >= sizeof(*resp) && resp->status == ZB_ZDP_STATUS_SUCCESS) {
+        zb_ieee_addr_t ieee;
+        zb_uint16_t nwk;
+        memcpy(ieee, resp->ieee_addr, sizeof(ieee));
+        memcpy(&nwk, &resp->nwk_addr, sizeof(nwk));
+        uint64_t id;
+        memcpy(&id, ieee, sizeof(id));
+        zb_address_ieee_ref_t ref;
+        if (id && nwk < 0xFFF8 && is_rule_source(id) && zb_address_update(ieee, nwk, ZB_FALSE, &ref) == RET_OK) {
+            ESP_LOGI(TAG, "found 0x%016llx at 0x%04x", (unsigned long long) id, nwk);
+            replay(nwk);
+        }
+    }
+    zb_buf_free(buf);
+}
+
+bool request_short(uint64_t ieee) {
+    zb_bufid_t buf = zb_buf_get_out();
+    if (!buf) return false;
+    auto* req = ZB_BUF_GET_PARAM(buf, zb_zdo_nwk_addr_req_param_t);
+    req->dst_addr = BROADCAST_RX_ON_WHEN_IDLE;
+    memcpy(req->ieee_addr, &ieee, sizeof(req->ieee_addr));
+    req->request_type = ZB_ZDO_SINGLE_DEVICE_RESP;
+    req->start_index = 0;
+    if (zb_zdo_nwk_addr_req(buf, resolve_cb) == 0xFF) {
+        zb_buf_free(buf);
+        return false;
+    }
+    return true;
+}
+
+// Asks for every rule source missing from the address table; returns how many.
+size_t resolve_sources() {
+    const TickType_t now = xTaskGetTickCount();
+    if (s_resolve_started && now - s_last_resolve < RESOLVE_MIN_GAP) return 0;
+    s_resolve_started = true;
+    s_last_resolve = now;
+    const size_t n = s_rule_count.load(std::memory_order_acquire);
+    size_t asked = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t ieee = s_rules[i].source_ieee;
+        bool seen = false;
+        for (size_t j = 0; j < i && !seen; j++) seen = s_rules[j].source_ieee == ieee;
+        if (!ieee || seen || short_known(ieee)) continue;
+        if (request_short(ieee)) asked++;
+    }
+    return asked;
+}
+
+void resolve_alarm(zb_uint8_t) {
+    s_resolve_started = false;
+    if (!resolve_sources()) return;
+    if (s_resolve_rounds < 255) s_resolve_rounds++;
+    ZB_SCHEDULE_APP_ALARM(resolve_alarm, RESOLVE_ALARM_PARAM,
+                          ZB_MILLISECONDS_TO_SYS_TIMER_INTERVAL(s_resolve_rounds < 10 ? 30000 : 300000));
+}
+
 }  // namespace
+
+void offline_rules_network_up() {
+    if (s_rule_count.load(std::memory_order_acquire) == 0) return;
+    s_resolve_rounds = 0;
+    ZB_SCHEDULE_APP_ALARM_CANCEL(resolve_alarm, RESOLVE_ALARM_PARAM);
+    // Give routers a moment to come back after a power cut.
+    ZB_SCHEDULE_APP_ALARM(resolve_alarm, RESOLVE_ALARM_PARAM, ZB_MILLISECONDS_TO_SYS_TIMER_INTERVAL(5000));
+}
 
 extern "C" int zboss_ncp_rule_add(const zboss_ncp_rule_t* rule) {
     const size_t n = s_rule_count.load(std::memory_order_acquire);
@@ -455,7 +582,13 @@ void offline_rules_on_indication(const zb_apsde_data_indication_t* ind, const ui
         const zboss_ncp_rule_t& r = s_rules[idx];
         if (r.cluster != ind->clusterid) continue;
         if (r.source_endpoint && r.source_endpoint != ind->src_endpoint) continue;
-        if (!source_ieee() || src != r.source_ieee) continue;
+        if (!source_ieee()) {
+            // Sender not in the address table yet: look it up, retry the frame then.
+            remember_unknown(ind, p, len);
+            resolve_sources();
+            return;
+        }
+        if (src != r.source_ieee) continue;
 
         uint32_t value;
         if (!extract(r, frame_type, cmd, p, len, hdr, value)) continue;
