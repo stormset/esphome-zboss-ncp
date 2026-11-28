@@ -84,6 +84,13 @@ public:
 	// device can't saturate the shared 16-slot table into network-wide stalls.
 	static void request_watchdog_tick();
 
+	// APSDE TX-confirm routing for frames the NCP sends itself (offline
+	// rules): ZBOSS has one global user-payload confirm callback. A confirm
+	// for a host request (it has a send record) goes to the host handler.
+	// ZBOSS task only.
+	static bool apsde_has_send_record(zb_uint8_t buf);
+	static void apsde_host_tx_confirm(zb_uint8_t buf);
+
 	// Free the GET_NETWORK_BACKUP RAM snapshot (40 KB) if one is resident —
 	// called via app's EVENT_TCP_DISCONNECT so an aborted pull from a
 	// vanished TCP client doesn't pin the allocation on the tight Mode-B

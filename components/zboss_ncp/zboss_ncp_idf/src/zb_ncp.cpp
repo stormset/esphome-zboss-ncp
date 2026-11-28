@@ -9,6 +9,7 @@
 #include "backup_structured.h"
 #include "coordid.h"
 #include "coord_health.h"
+#include "offline_rules.h"
 #include "nwk/esp_zigbee_nwk.h"
 #include "esp_zigbee_secur.h"
 #include <nvs.h>
@@ -23,6 +24,12 @@
 static const char* TAG = "NCP";
 
 #include "commands_impl.h"
+
+bool zb_ncp::apsde_has_send_record(zb_uint8_t buf) { return s_apsde_sent[buf].valid; }
+
+void zb_ncp::apsde_host_tx_confirm(zb_uint8_t buf) {
+	cmd_handle<APSDE_DATA_REQ>::aps_user_payload_callback(buf);
+}
 
 // Set to true by apply_pending_restore() when it actually applies a TLV.
 // continue_zboss reads it to force NETWORK_FORMATION instead of the default
@@ -472,6 +479,7 @@ static zb_uint8_t data_indication(zb_bufid_t param) {
   //   ESP_LOGI(TAG,"====");
   // }
 
+  offline_rules_on_indication(ind, begin, len);
 
   if (len <= 255) {
       uint8_t outdata[8+8*2+255];

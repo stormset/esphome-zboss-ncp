@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "zboss_ncp_api.h"
+
 namespace esphome::zboss_ncp {
 
 class ZbossNcpComponent : public PollingComponent {
@@ -35,6 +37,19 @@ class ZbossNcpComponent : public PollingComponent {
   void set_network_lost_sensor(binary_sensor::BinarySensor *s) { this->network_lost_sensor_ = s; }
   void set_safe_mode_sensor(binary_sensor::BinarySensor *s) { this->safe_mode_sensor_ = s; }
 
+  // Offline rules (zboss_ncp_rule_t). add_offline_rule_target() adds to the
+  // rule added last. Registered with the NCP in setup().
+  void add_offline_rule(const char *name, uint8_t trigger, uint64_t source_ieee, uint8_t source_endpoint,
+                        uint16_t cluster, uint16_t id, bool has_value, uint32_t value, uint32_t mask, bool event,
+                        uint8_t mode, bool always, uint32_t duration_ms);
+  void add_offline_rule_target(uint64_t ieee, uint8_t endpoint, uint8_t tuya_dp = 0);
+  void set_offline_rule_light(uint8_t level, uint8_t color_mode, uint16_t color_a, uint16_t color_b,
+                              uint16_t transition_ds);
+  void set_offline_rule_blink(uint8_t count, uint16_t on_ms, uint16_t off_ms);
+  void set_offline_rule_effect(uint8_t effect_id);
+  // For a template switch; safe at any time.
+  void set_offline_rules_enabled(bool enabled);
+
  protected:
   struct AllowedNet {
     uint32_t network;
@@ -46,6 +61,7 @@ class ZbossNcpComponent : public PollingComponent {
 
   bool use_wifi_{false};
   bool coex_reapplied_{false};
+  std::vector<zboss_ncp_rule_t> offline_rules_;
   std::vector<AllowedNet> allowed_;
 
   sensor::Sensor *channel_sensor_{nullptr};

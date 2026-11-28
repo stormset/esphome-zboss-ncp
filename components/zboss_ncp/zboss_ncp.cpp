@@ -48,6 +48,63 @@ void ZbossNcpComponent::task_(void * /*arg*/) {
   vTaskDelete(nullptr);
 }
 
+void ZbossNcpComponent::add_offline_rule(const char *name, uint8_t trigger, uint64_t source_ieee,
+                                         uint8_t source_endpoint, uint16_t cluster, uint16_t id, bool has_value,
+                                         uint32_t value, uint32_t mask, bool event, uint8_t mode, bool always,
+                                         uint32_t duration_ms) {
+  zboss_ncp_rule_t r{};
+  r.name = name;
+  r.trigger = trigger;
+  r.source_ieee = source_ieee;
+  r.source_endpoint = source_endpoint;
+  r.cluster = cluster;
+  r.id = id;
+  r.has_value = has_value;
+  r.value = value;
+  r.mask = mask;
+  r.event = event;
+  r.mode = mode;
+  r.always = always;
+  r.duration_ms = duration_ms;
+  this->offline_rules_.push_back(r);
+}
+
+void ZbossNcpComponent::add_offline_rule_target(uint64_t ieee, uint8_t endpoint, uint8_t tuya_dp) {
+  if (this->offline_rules_.empty())
+    return;
+  auto &r = this->offline_rules_.back();
+  if (r.target_count < ZBOSS_NCP_MAX_RULE_TARGETS)
+    r.targets[r.target_count++] = {ieee, endpoint, tuya_dp};
+}
+
+void ZbossNcpComponent::set_offline_rule_light(uint8_t level, uint8_t color_mode, uint16_t color_a, uint16_t color_b,
+                                               uint16_t transition_ds) {
+  if (this->offline_rules_.empty())
+    return;
+  auto &r = this->offline_rules_.back();
+  r.level = level;
+  r.color_mode = color_mode;
+  r.color_a = color_a;
+  r.color_b = color_b;
+  r.transition_ds = transition_ds;
+}
+
+void ZbossNcpComponent::set_offline_rule_blink(uint8_t count, uint16_t on_ms, uint16_t off_ms) {
+  if (this->offline_rules_.empty())
+    return;
+  auto &r = this->offline_rules_.back();
+  r.blink_count = count;
+  r.blink_on_ms = on_ms;
+  r.blink_off_ms = off_ms;
+}
+
+void ZbossNcpComponent::set_offline_rule_effect(uint8_t effect_id) {
+  if (!this->offline_rules_.empty())
+    this->offline_rules_.back().effect_id = effect_id;
+}
+
+void ZbossNcpComponent::set_offline_rules_enabled(bool enabled) { zboss_ncp_rules_enable(enabled); }
+
 void ZbossNcpComponent::setup() {
   s_instance = this;
   s_network_up.store(network::is_connected(), std::memory_order_relaxed);
@@ -57,6 +114,11 @@ void ZbossNcpComponent::setup() {
   hooks.peer_allowed = &ZbossNcpComponent::peer_allowed_hook_;
   hooks.use_wifi = this->use_wifi_;
   ncp_host_set_hooks(&hooks);
+
+  for (const auto &rule : this->offline_rules_) {
+    if (zboss_ncp_rule_add(&rule) < 0)
+      ESP_LOGE(TAG, "Offline rule '%s' rejected", rule.name);
+  }
 
   ESP_LOGI(TAG, "setup: starting NCP task at %" PRIu32 " ms", millis());
   if (xTaskCreate(&ZbossNcpComponent::task_, "zboss_ncp", NCP_TASK_STACK, nullptr, NCP_TASK_PRIORITY, nullptr) !=
@@ -138,6 +200,15 @@ void ZbossNcpComponent::dump_config() {
                   (unsigned) net.network & 0xFF, (unsigned) (net.netmask >> 24) & 0xFF,
                   (unsigned) (net.netmask >> 16) & 0xFF, (unsigned) (net.netmask >> 8) & 0xFF,
                   (unsigned) net.netmask & 0xFF);
+  }
+  static const char *const TRIGGERS[] = {"Tuya DP", "attribute", "command"};
+  static const char *const MODES[] = {"until", "for", "toggle", "on", "off", "blink", "effect"};
+  for (const auto &r : this->offline_rules_) {
+    ESP_LOGCONFIG(TAG,
+                  "  Offline rule '%s' (%s): 0x%016" PRIx64 "/%u cluster 0x%04X %s 0x%X%s -> %s, %u target(s)",
+                  r.name, r.always ? "always" : "offline", r.source_ieee, (unsigned) r.source_endpoint,
+                  (unsigned) r.cluster, r.trigger < 3 ? TRIGGERS[r.trigger] : "?", (unsigned) r.id,
+                  r.event ? " (event)" : "", r.mode < 7 ? MODES[r.mode] : "?", (unsigned) r.target_count);
   }
 }
 
